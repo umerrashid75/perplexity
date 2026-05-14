@@ -1,115 +1,337 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { Search, Globe, Library, Clock, Settings, HelpCircle, ArrowUp, Link as LinkIcon, Sparkles, MessageSquare } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Globe,
+  Clock,
+  Settings,
+  HelpCircle,
+  ArrowUp,
+  Link as LinkIcon,
+  Sparkles,
+  MessageSquare,
+  Plus,
+  LogIn,
+  LogOut,
+  Trash2,
+  User as UserIcon,
+} from 'lucide-react';
 import Markdown from 'markdown-to-jsx';
 import { motion, AnimatePresence } from 'framer-motion';
+import type { Session } from '@supabase/supabase-js';
 
-// --- Types ---
+import type { ChatSummary, Message, Source } from './types';
+import { supabase, isSupabaseConfigured } from './lib/supabase';
+import {
+  deleteChatRequest,
+  fetchChat,
+  listChats,
+  streamAsk,
+} from './lib/api';
+import {
+  deleteGuestChat,
+  getGuestChat,
+  listGuestChats,
+  upsertGuestChat,
+} from './lib/guestStore';
+import AuthModal from './components/AuthModal';
 
-interface Source {
-  title: string;
-  url: string;
-  content: string;
-  score: number;
+function newChatId(): string {
+  if (typeof crypto !== 'undefined' && crypto.randomUUID) {
+    return crypto.randomUUID();
+  }
+  return Math.random().toString(36).slice(2) + Date.now().toString(36);
 }
 
-interface Message {
-  role: 'user' | 'assistant';
-  content: string;
-  sources?: Source[];
-  followUps?: string[];
-  isStreaming?: boolean;
+interface SidebarProps {
+  history: ChatSummary[];
+  activeChatId: string | null;
+  onHistoryClick: (chatId: string) => void;
+  onNewChat: () => void;
+  onDeleteChat: (chatId: string) => void;
+  session: Session | null;
+  onSignInClick: () => void;
+  onSignOut: () => void;
 }
 
-// --- Components ---
+const Sidebar = React.memo(function Sidebar({
+  history,
+  activeChatId,
+  onHistoryClick,
+  onNewChat,
+  onDeleteChat,
+  session,
+  onSignInClick,
+  onSignOut,
+}: SidebarProps) {
+  return (
+    <nav className="sidebar">
+      <div className="logo">
+        <Sparkles size={24} color="var(--primary)" />
+        <span>Snappy</span>
+      </div>
 
-const Sidebar = ({ history, onHistoryClick }: { 
-  history: {id: string, query: string}[],
-  onHistoryClick: (query: string) => void 
-}) => (
-  <nav className="sidebar">
-    <div className="logo">
-      <Sparkles size={24} color="var(--primary)" />
-      <span>Perplexity</span>
-    </div>
-    <div className="nav-items">
-      <NavItem icon={<Globe size={20} />} label="Home" active />
-      <div className="history-section">
-        <div className="section-header">
-          <Clock size={16} />
-          <span>History</span>
-        </div>
-        <div className="history-search">
-           <Search size={14} />
-           <input type="text" placeholder="Search history..." />
-        </div>
-        <div className="history-list">
-          {history.map((item) => (
-            <div 
-              key={item.id} 
-              className="history-item"
-              onClick={() => onHistoryClick(item.query)}
-            >
-              {item.query}
-            </div>
-          ))}
-          {history.length === 0 && <div className="no-history">No past searches</div>}
+      <button className="new-chat-btn" onClick={onNewChat}>
+        <Plus size={16} />
+        <span>New Chat</span>
+      </button>
+
+      <div className="nav-items">
+        <NavItem icon={<Globe size={20} />} label="Home" active />
+        <div className="history-section">
+          <div className="section-header">
+            <Clock size={16} />
+            <span>{session ? 'Your chats' : 'Guest chats'}</span>
+          </div>
+          <div className="history-list">
+            {history.map((item) => (
+              <div
+                key={item.chatId}
+                className={`history-item ${activeChatId === item.chatId ? 'active' : ''}`}
+                onClick={() => onHistoryClick(item.chatId)}
+              >
+                <span className="history-item-title">{item.title}</span>
+                <button
+                  className="history-item-delete"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDeleteChat(item.chatId);
+                  }}
+                  aria-label="Delete chat"
+                >
+                  <Trash2 size={13} />
+                </button>
+              </div>
+            ))}
+            {history.length === 0 && (
+              <div className="no-history">
+                {session ? 'No chats yet' : 'No chats yet (guest mode)'}
+              </div>
+            )}
+          </div>
         </div>
       </div>
-    </div>
-    <div className="nav-footer">
-      <NavItem icon={<Settings size={20} />} label="Settings" />
-      <NavItem icon={<HelpCircle size={20} />} label="Support" />
-    </div>
-  </nav>
-);
 
-const NavItem = ({ icon, label, active = false }: { icon: React.ReactNode, label: string, active?: boolean }) => (
+      <div className="nav-footer">
+        {session ? (
+          <div className="account-block">
+            <div className="account-info">
+              <UserIcon size={16} />
+              <span className="account-email">{session.user.email}</span>
+            </div>
+            <button className="account-action" onClick={onSignOut}>
+              <LogOut size={14} />
+              <span>Sign out</span>
+            </button>
+          </div>
+        ) : (
+          <button className="account-action signin" onClick={onSignInClick}>
+            <LogIn size={14} />
+            <span>Sign in</span>
+          </button>
+        )}
+        <NavItem icon={<Settings size={20} />} label="Settings" />
+        <NavItem icon={<HelpCircle size={20} />} label="Support" />
+      </div>
+    </nav>
+  );
+});
+
+const NavItem = ({
+  icon,
+  label,
+  active = false,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  active?: boolean;
+}) => (
   <div className={`nav-item ${active ? 'active' : ''}`}>
     {icon}
     <span>{label}</span>
   </div>
 );
 
-const SourceCard = ({ source }: { source: Source }) => (
-  <a href={source.url} target="_blank" rel="noopener noreferrer" className="source-card">
-    <div className="source-title">{source.title}</div>
-    <div className="source-url">
-      <LinkIcon size={12} />
-      <span>{new URL(source.url).hostname}</span>
-    </div>
-  </a>
-);
+const SourceCard = React.memo(function SourceCard({ source }: { source: Source }) {
+  let host = source.url;
+  try {
+    host = new URL(source.url).hostname;
+  } catch {
+    /* keep raw url */
+  }
+  return (
+    <a href={source.url} target="_blank" rel="noopener noreferrer" className="source-card">
+      <div className="source-title">{source.title}</div>
+      <div className="source-url">
+        <LinkIcon size={12} />
+        <span>{host}</span>
+      </div>
+    </a>
+  );
+});
+
+const MessageRow = React.memo(function MessageRow({ msg }: { msg: Message }) {
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      className={`message-row ${msg.role}`}
+    >
+      <div className="message-header">
+        {msg.role === 'user' ? (
+          <MessageSquare size={18} />
+        ) : (
+          <Sparkles size={18} color="var(--primary)" />
+        )}
+        <span>{msg.role === 'user' ? 'You' : 'Answer'}</span>
+      </div>
+
+      <div className="message-content">
+        {msg.role === 'user' ? (
+          <h2>{msg.content}</h2>
+        ) : (
+          <>
+            {msg.sources && msg.sources.length > 0 && (
+              <div className="sources-section fade-in">
+                <div className="section-title">Sources</div>
+                <div className="sources-grid">
+                  {msg.sources.map((s, i) => (
+                    <SourceCard key={i} source={s} />
+                  ))}
+                </div>
+              </div>
+            )}
+            <div className="answer-text">
+              <Markdown
+                options={{
+                  overrides: {
+                    a: { props: { target: '_blank', rel: 'noopener noreferrer' } },
+                  },
+                }}
+              >
+                {msg.content}
+              </Markdown>
+              {msg.isStreaming && <span className="cursor-blink" />}
+            </div>
+          </>
+        )}
+      </div>
+    </motion.div>
+  );
+});
 
 export default function App() {
   const [query, setQuery] = useState('');
   const [messages, setMessages] = useState<Message[]>([]);
   const [isSearching, setIsSearching] = useState(false);
-  const [history, setHistory] = useState<{id: string, query: string}[]>([]);
+  const [history, setHistory] = useState<ChatSummary[]>([]);
+  const [chatId, setChatId] = useState<string>(() => newChatId());
+  const [session, setSession] = useState<Session | null>(null);
+  const [authOpen, setAuthOpen] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const pendingChunksRef = useRef('');
+  const rafRef = useRef<number | null>(null);
 
+  // ------ Auth state ------
   useEffect(() => {
-    fetchHistory();
+    if (!supabase) return;
+    supabase.auth.getSession().then(({ data }) => setSession(data.session));
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, newSession) => {
+      setSession(newSession);
+    });
+    return () => sub.subscription.unsubscribe();
   }, []);
 
-  const fetchHistory = async () => {
-    try {
-      const response = await fetch('http://localhost:3000/history');
-      const data = await response.json();
-      setHistory(data);
-    } catch (err) {
-      console.error('Failed to fetch history:', err);
+  // ------ Load history when session changes ------
+  const refreshHistory = useCallback(async () => {
+    if (session) {
+      try {
+        const chats = await listChats();
+        setHistory(chats);
+      } catch {
+        setHistory([]);
+      }
+    } else {
+      setHistory(listGuestChats());
     }
-  };
+  }, [session]);
 
-  const handleHistoryClick = (queryText: string) => {
-    handleSearch(undefined, queryText);
-  };
+  useEffect(() => {
+    void refreshHistory();
+  }, [refreshHistory]);
 
   useEffect(() => {
     if (scrollRef.current) {
       scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
   }, [messages]);
+
+  const handleNewChat = () => {
+    setMessages([]);
+    setChatId(newChatId());
+    setQuery('');
+  };
+
+  const handleSignOut = async () => {
+    if (supabase) {
+      await supabase.auth.signOut();
+    }
+    handleNewChat();
+  };
+
+  const handleHistoryClick = async (selectedChatId: string) => {
+    if (selectedChatId === chatId) return;
+    if (session) {
+      try {
+        const chat = await fetchChat(selectedChatId);
+        setMessages(chat.messages);
+        setChatId(chat.chatId);
+      } catch {
+        // ignore
+      }
+    } else {
+      const chat = getGuestChat(selectedChatId);
+      if (chat) {
+        setMessages(chat.messages);
+        setChatId(chat.chatId);
+      }
+    }
+  };
+
+  const handleDeleteChat = async (deleteId: string) => {
+    if (session) {
+      try {
+        await deleteChatRequest(deleteId);
+      } catch {
+        return;
+      }
+    } else {
+      deleteGuestChat(deleteId);
+    }
+    if (deleteId === chatId) handleNewChat();
+    void refreshHistory();
+  };
+
+  const persistGuestChatIfNeeded = (
+    activeChatId: string,
+    finalMessages: Message[],
+  ) => {
+    if (session) return;
+    const firstUser = finalMessages.find((m) => m.role === 'user');
+    if (!firstUser) return;
+    upsertGuestChat(activeChatId, firstUser.content.slice(0, 200), finalMessages);
+    setHistory(listGuestChats());
+  };
+
+  const flushPendingChunks = useCallback(() => {
+    const text = pendingChunksRef.current;
+    if (!text) return;
+    pendingChunksRef.current = '';
+    rafRef.current = null;
+    setMessages((prev) => {
+      const last = prev[prev.length - 1];
+      if (!last) return prev;
+      return [...prev.slice(0, -1), { ...last, content: last.content + text }];
+    });
+  }, []);
 
   const handleSearch = async (e?: React.FormEvent, overrideQuery?: string) => {
     e?.preventDefault();
@@ -120,152 +342,128 @@ export default function App() {
     setQuery('');
     setIsSearching(true);
 
-    const newUserMessage: Message = { role: 'user', content: userQuery };
-    const newAssistantMessage: Message = { role: 'assistant', content: '', sources: [], isStreaming: true };
-    
-    setMessages(prev => [...prev, newUserMessage, newAssistantMessage]);
-
-    try {
-      const response = await fetch('http://localhost:3000/perplexity_ask', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: userQuery }),
-      });
-
-      if (!response.body) throw new Error('No body');
-
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = '';
-      let currentEvent = '';
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n');
-        buffer = lines.pop() || '';
-
-        for (const line of lines) {
-          if (!line.trim()) continue;
-          
-          if (line.startsWith('event: ')) {
-            currentEvent = line.replace('event: ', '').trim();
-          } else if (line.startsWith('data: ')) {
-            const dataStr = line.replace('data: ', '');
-            try {
-              const data = JSON.parse(dataStr);
-              
-              if (currentEvent === 'sources') {
-                setMessages(prev => {
-                  const last = prev[prev.length - 1];
-                  return [...prev.slice(0, -1), { ...last, sources: data }];
-                });
-              } else if (currentEvent === 'chunk') {
-                setMessages(prev => {
-                  const last = prev[prev.length - 1];
-                  return [...prev.slice(0, -1), { ...last, content: last.content + data }];
-                });
-              } else if (currentEvent === 'followups') {
-                setMessages(prev => {
-                  const last = prev[prev.length - 1];
-                  return [...prev.slice(0, -1), { ...last, followUps: data }];
-                });
-              } else if (currentEvent === 'done') {
-                 setMessages(prev => {
-                  const last = prev[prev.length - 1];
-                  return [...prev.slice(0, -1), { ...last, isStreaming: false }];
-                });
-              }
-            } catch (err) {
-              console.error('Failed to parse SSE data', err);
-            }
-          }
-        }
-      }
-    } catch (err) {
-      console.error('Search error:', err);
-      setMessages(prev => {
-        const last = prev[prev.length - 1];
-        return [...prev.slice(0, -1), { ...last, content: 'Error: Failed to connect to backend.', isStreaming: false }];
-      });
-    } finally {
-      setIsSearching(false);
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
     }
+    pendingChunksRef.current = '';
+
+    const priorMessages: Message[] = messages.filter((m) => !m.isStreaming);
+    const newUserMessage: Message = { role: 'user', content: userQuery };
+    const newAssistantMessage: Message = {
+      role: 'assistant',
+      content: '',
+      sources: [],
+      isStreaming: true,
+    };
+
+    setMessages([...priorMessages, newUserMessage, newAssistantMessage]);
+
+    const activeChatId = chatId;
+    let streamedAnswer = '';
+    let streamedSources: Source[] = [];
+
+    await streamAsk(
+      { chatId: activeChatId, query: userQuery, history: priorMessages },
+      {
+        onSources: (sources) => {
+          streamedSources = sources;
+          setMessages((prev) => {
+            const last = prev[prev.length - 1];
+            if (!last) return prev;
+            return [...prev.slice(0, -1), { ...last, sources }];
+          });
+        },
+        onChunk: (text) => {
+          streamedAnswer += text;
+          pendingChunksRef.current += text;
+          if (rafRef.current === null) {
+            rafRef.current = requestAnimationFrame(flushPendingChunks);
+          }
+        },
+        onDone: () => {
+          if (rafRef.current !== null) {
+            cancelAnimationFrame(rafRef.current);
+            rafRef.current = null;
+          }
+          const remaining = pendingChunksRef.current;
+          pendingChunksRef.current = '';
+          setMessages((prev) => {
+            const last = prev[prev.length - 1];
+            if (!last) return prev;
+            return [
+              ...prev.slice(0, -1),
+              { ...last, content: last.content + remaining, isStreaming: false },
+            ];
+          });
+        },
+        onError: (msg) => {
+          if (rafRef.current !== null) {
+            cancelAnimationFrame(rafRef.current);
+            rafRef.current = null;
+          }
+          pendingChunksRef.current = '';
+          setMessages((prev) => {
+            const last = prev[prev.length - 1];
+            if (!last) return prev;
+            return [
+              ...prev.slice(0, -1),
+              { ...last, content: last.content || `Error: ${msg}`, isStreaming: false },
+            ];
+          });
+        },
+      },
+    );
+
+    const finalMessages: Message[] = [
+      ...priorMessages,
+      newUserMessage,
+      {
+        role: 'assistant',
+        content: streamedAnswer,
+        sources: streamedSources,
+      },
+    ];
+
+    persistGuestChatIfNeeded(activeChatId, finalMessages);
+    if (session) void refreshHistory();
+    setIsSearching(false);
   };
 
   return (
     <div className="app-container">
-      <Sidebar history={history} onHistoryClick={handleHistoryClick} />
-      
+      <Sidebar
+        history={history}
+        activeChatId={chatId}
+        onHistoryClick={handleHistoryClick}
+        onNewChat={handleNewChat}
+        onDeleteChat={handleDeleteChat}
+        session={session}
+        onSignInClick={() => setAuthOpen(true)}
+        onSignOut={handleSignOut}
+      />
+
       <main className="main-content" ref={scrollRef}>
         <div className="content-inner">
           <AnimatePresence>
             {messages.length === 0 ? (
-              <motion.div 
+              <motion.div
                 initial={{ opacity: 0, y: 20 }}
                 animate={{ opacity: 1, y: 0 }}
                 className="welcome-view"
               >
                 <h1>Where knowledge begins</h1>
                 <p>Ask anything and get real-time answers from the web.</p>
+                {!session && isSupabaseConfigured && (
+                  <button className="welcome-signin" onClick={() => setAuthOpen(true)}>
+                    Sign in to save chats across devices
+                  </button>
+                )}
               </motion.div>
             ) : (
               <div className="messages-list">
                 {messages.map((msg, idx) => (
-                  <motion.div 
-                    key={idx}
-                    initial={{ opacity: 0, y: 10 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    className={`message-row ${msg.role}`}
-                  >
-                    <div className="message-header">
-                      {msg.role === 'user' ? <MessageSquare size={18} /> : <Sparkles size={18} color="var(--primary)" />}
-                      <span>{msg.role === 'user' ? 'You' : 'Answer'}</span>
-                    </div>
-                    
-                    <div className="message-content">
-                      {msg.role === 'user' ? (
-                        <h2>{msg.content}</h2>
-                      ) : (
-                        <>
-                          {msg.sources && msg.sources.length > 0 && (
-                            <div className="sources-section fade-in">
-                              <div className="section-title">Sources</div>
-                              <div className="sources-grid">
-                                {msg.sources.map((s, i) => <SourceCard key={i} source={s} />)}
-                              </div>
-                            </div>
-                          )}
-                          <div className="answer-text">
-                            <Markdown options={{ overrides: { a: { props: { target: '_blank', rel: 'noopener noreferrer' } } } }}>
-                              {msg.content.split('__FOLLOW_UPS__')[0]}
-                            </Markdown>
-                            {msg.isStreaming && <span className="cursor-blink" />}
-                          </div>
-
-                          {msg.followUps && msg.followUps.length > 0 && (
-                            <div className="followups-section fade-in">
-                              <div className="section-title">Follow-up</div>
-                              <div className="followups-list">
-                                {msg.followUps.map((q, i) => (
-                                  <button 
-                                    key={i} 
-                                    className="followup-btn"
-                                    onClick={() => handleHistoryClick(q)}
-                                  >
-                                    {q}
-                                    <ArrowUp size={14} style={{ transform: 'rotate(90deg)', opacity: 0.5 }} />
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
-                          )}
-                        </>
-                      )}
-                    </div>
-                  </motion.div>
+                  <MessageRow key={idx} msg={msg} />
                 ))}
               </div>
             )}
@@ -274,9 +472,9 @@ export default function App() {
 
         <div className="search-container-fixed">
           <form onSubmit={handleSearch} className="search-box">
-            <input 
-              type="text" 
-              placeholder="Ask anything..." 
+            <input
+              type="text"
+              placeholder="Ask anything..."
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               disabled={isSearching}
@@ -287,6 +485,8 @@ export default function App() {
           </form>
         </div>
       </main>
+
+      <AuthModal open={authOpen} onClose={() => setAuthOpen(false)} />
 
       <style>{`
         .app-container {
@@ -312,15 +512,35 @@ export default function App() {
           gap: 0.75rem;
           font-weight: 700;
           font-size: 1.25rem;
-          margin-bottom: 2rem;
+          margin-bottom: 1.25rem;
           color: var(--text);
         }
+
+        .new-chat-btn {
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          gap: 0.5rem;
+          background: var(--primary);
+          color: white;
+          border: none;
+          padding: 0.65rem 0.9rem;
+          border-radius: var(--radius-md);
+          font-weight: 600;
+          font-size: 0.875rem;
+          cursor: pointer;
+          margin-bottom: 1.25rem;
+          transition: background 0.2s, transform 0.1s;
+        }
+        .new-chat-btn:hover { background: var(--primary-hover); }
+        .new-chat-btn:active { transform: scale(0.98); }
 
         .nav-items {
           display: flex;
           flex-direction: column;
           gap: 0.5rem;
           flex: 1;
+          overflow: hidden;
         }
 
         .nav-footer {
@@ -341,22 +561,14 @@ export default function App() {
           color: var(--text-muted);
           transition: all 0.2s;
         }
-
-        .nav-item:hover {
-          background: var(--surface-hover);
-          color: var(--text);
-        }
-
-        .nav-item.active {
-          background: var(--surface);
-          color: var(--primary);
-        }
+        .nav-item:hover { background: var(--surface-hover); color: var(--text); }
+        .nav-item.active { background: var(--surface); color: var(--primary); }
 
         .history-section {
-          margin-top: 2rem;
+          margin-top: 1rem;
           display: flex;
           flex-direction: column;
-          gap: 1rem;
+          gap: 0.75rem;
           flex: 1;
           overflow: hidden;
         }
@@ -365,31 +577,10 @@ export default function App() {
           display: flex;
           align-items: center;
           gap: 0.5rem;
-          font-size: 0.875rem;
+          font-size: 0.8125rem;
           font-weight: 600;
           color: var(--text-muted);
-          padding: 0 0.75rem;
-        }
-
-        .history-search {
-          display: flex;
-          align-items: center;
-          gap: 0.5rem;
-          background: var(--surface);
-          border: 1px solid var(--border);
-          border-radius: var(--radius-md);
-          padding: 0.5rem 0.75rem;
-          margin: 0 0.5rem;
-          color: var(--text-muted);
-        }
-
-        .history-search input {
-          background: transparent;
-          border: none;
-          outline: none;
-          color: var(--text);
-          font-size: 0.8125rem;
-          width: 100%;
+          padding: 0 0.5rem;
         }
 
         .history-list {
@@ -397,26 +588,47 @@ export default function App() {
           overflow-y: auto;
           display: flex;
           flex-direction: column;
-          gap: 0.25rem;
-          padding: 0 0.5rem;
+          gap: 0.15rem;
+          padding: 0 0.25rem;
         }
 
         .history-item {
-          padding: 0.6rem 0.75rem;
+          display: flex;
+          align-items: center;
+          gap: 0.5rem;
+          padding: 0.55rem 0.6rem;
           border-radius: var(--radius-md);
           font-size: 0.8125rem;
           color: var(--text-muted);
           cursor: pointer;
+          transition: all 0.2s;
+          position: relative;
+        }
+        .history-item:hover { background: var(--surface-hover); color: var(--text); }
+        .history-item.active { background: var(--surface); color: var(--text); }
+
+        .history-item-title {
+          flex: 1;
           white-space: nowrap;
           overflow: hidden;
           text-overflow: ellipsis;
-          transition: all 0.2s;
         }
 
-        .history-item:hover {
-          background: var(--surface-hover);
-          color: var(--text);
+        .history-item-delete {
+          background: transparent;
+          border: none;
+          color: var(--text-muted);
+          opacity: 0;
+          cursor: pointer;
+          padding: 0.2rem;
+          border-radius: 4px;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          transition: opacity 0.15s, background 0.15s;
         }
+        .history-item:hover .history-item-delete { opacity: 1; }
+        .history-item-delete:hover { background: rgba(239, 68, 68, 0.15); color: #ef4444; }
 
         .no-history {
           font-size: 0.75rem;
@@ -425,6 +637,51 @@ export default function App() {
           padding: 2rem 0;
           opacity: 0.5;
         }
+
+        .account-block {
+          display: flex;
+          flex-direction: column;
+          gap: 0.4rem;
+          padding: 0.5rem 0.6rem;
+          background: var(--surface);
+          border-radius: var(--radius-md);
+        }
+        .account-info {
+          display: flex;
+          align-items: center;
+          gap: 0.5rem;
+          color: var(--text);
+          font-size: 0.8125rem;
+        }
+        .account-email {
+          flex: 1;
+          white-space: nowrap;
+          overflow: hidden;
+          text-overflow: ellipsis;
+        }
+        .account-action {
+          display: flex;
+          align-items: center;
+          gap: 0.5rem;
+          background: transparent;
+          border: 1px solid var(--border);
+          color: var(--text-muted);
+          padding: 0.45rem 0.6rem;
+          border-radius: var(--radius-md);
+          cursor: pointer;
+          font-size: 0.8125rem;
+          font-family: inherit;
+          transition: all 0.2s;
+        }
+        .account-action:hover { background: var(--surface-hover); color: var(--text); }
+        .account-action.signin {
+          background: var(--primary);
+          color: white;
+          border-color: var(--primary);
+          justify-content: center;
+          font-weight: 600;
+        }
+        .account-action.signin:hover { background: var(--primary-hover); }
 
         .main-content {
           flex: 1;
@@ -451,23 +708,31 @@ export default function App() {
           height: 60vh;
           text-align: center;
         }
-
         .welcome-view h1 {
           font-size: 3rem;
           font-weight: 700;
           margin-bottom: 1rem;
           letter-spacing: -0.02em;
         }
-
         .welcome-view p {
           font-size: 1.25rem;
           color: var(--text-muted);
         }
-
-        .message-row {
-          margin-bottom: 3rem;
+        .welcome-signin {
+          margin-top: 1.5rem;
+          background: transparent;
+          border: 1px solid var(--border);
+          color: var(--text-muted);
+          padding: 0.6rem 1.25rem;
+          border-radius: var(--radius-md);
+          cursor: pointer;
+          font-size: 0.875rem;
+          font-family: inherit;
+          transition: all 0.2s;
         }
+        .welcome-signin:hover { color: var(--text); border-color: var(--primary); }
 
+        .message-row { margin-bottom: 3rem; }
         .message-header {
           display: flex;
           align-items: center;
@@ -479,30 +744,23 @@ export default function App() {
           text-transform: uppercase;
           letter-spacing: 0.05em;
         }
-
         .message-content h2 {
           font-size: 2rem;
           font-weight: 600;
           letter-spacing: -0.01em;
         }
-
-        .sources-section {
-          margin-bottom: 1.5rem;
-        }
-
+        .sources-section { margin-bottom: 1.5rem; }
         .section-title {
           font-size: 0.875rem;
           font-weight: 600;
           margin-bottom: 0.75rem;
           color: var(--text);
         }
-
         .sources-grid {
           display: grid;
           grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
           gap: 0.75rem;
         }
-
         .source-card {
           background: var(--surface);
           border: 1px solid var(--border);
@@ -512,12 +770,10 @@ export default function App() {
           color: inherit;
           transition: all 0.2s;
         }
-
         .source-card:hover {
           background: var(--surface-hover);
           border-color: var(--text-muted);
         }
-
         .source-title {
           font-size: 0.875rem;
           font-weight: 600;
@@ -527,7 +783,6 @@ export default function App() {
           -webkit-box-orient: vertical;
           overflow: hidden;
         }
-
         .source-url {
           display: flex;
           align-items: center;
@@ -535,16 +790,12 @@ export default function App() {
           font-size: 0.75rem;
           color: var(--text-muted);
         }
-
         .answer-text {
           font-size: 1.125rem;
           line-height: 1.7;
           color: var(--text);
         }
-
-        .answer-text p {
-          margin-bottom: 1rem;
-        }
+        .answer-text p { margin-bottom: 1rem; }
 
         .search-container-fixed {
           position: fixed;
@@ -555,7 +806,6 @@ export default function App() {
           justify-content: center;
           pointer-events: none;
         }
-
         .search-box {
           background: var(--surface);
           border: 1px solid var(--border);
@@ -570,7 +820,6 @@ export default function App() {
           pointer-events: auto;
           margin: 0 1.5rem;
         }
-
         .search-box input {
           flex: 1;
           background: transparent;
@@ -581,7 +830,6 @@ export default function App() {
           font-size: 1rem;
           font-family: inherit;
         }
-
         .search-box button {
           background: var(--primary);
           color: white;
@@ -595,12 +843,10 @@ export default function App() {
           cursor: pointer;
           transition: all 0.2s;
         }
-
         .search-box button:hover {
           background: var(--primary-hover);
           transform: scale(1.05);
         }
-
         .search-box button:disabled {
           background: var(--border);
           cursor: not-allowed;
@@ -617,39 +863,6 @@ export default function App() {
           animation: pulse 1s infinite;
         }
 
-        .followups-section {
-          margin-top: 1.5rem;
-          border-top: 1px solid var(--border);
-          padding-top: 1.5rem;
-        }
-
-        .followups-list {
-          display: flex;
-          flex-direction: column;
-          gap: 0.5rem;
-        }
-
-        .followup-btn {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          padding: 0.875rem 1rem;
-          background: var(--surface);
-          border: 1px solid var(--border);
-          border-radius: var(--radius-md);
-          color: var(--text);
-          font-size: 0.9375rem;
-          text-align: left;
-          cursor: pointer;
-          transition: all 0.2s;
-        }
-
-        .followup-btn:hover {
-          background: var(--surface-hover);
-          border-color: var(--primary-muted);
-          transform: translateX(4px);
-        }
-
         .loader {
           width: 20px;
           height: 20px;
@@ -658,10 +871,7 @@ export default function App() {
           border-top-color: white;
           animation: spin 0.8s linear infinite;
         }
-
-        @keyframes spin {
-          to { transform: rotate(360deg); }
-        }
+        @keyframes spin { to { transform: rotate(360deg); } }
 
         @media (max-width: 768px) {
           .sidebar { display: none; }

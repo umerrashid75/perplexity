@@ -1,73 +1,43 @@
-# React + TypeScript + Vite
+# Perplexity Clone — Frontend
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+React + Vite UI for the Perplexity-style search/chat app.
 
-Currently, two official plugins are available:
+## Setup
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
-
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+```bash
+npm install
 ```
 
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
+Create `frontend/.env` with:
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
-
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
 ```
+VITE_SUPABASE_URL=https://<project>.supabase.co
+VITE_SUPABASE_ANON_KEY=eyJhbGciOi...        # anon (public) key
+VITE_API_BASE=http://localhost:3000          # optional, defaults to localhost:3000
+```
+
+If `VITE_SUPABASE_*` is not set, the app runs in guest-only mode (chats stored in `localStorage` only).
+
+## Run
+
+```bash
+npm run dev
+npm run build
+```
+
+## Modes
+
+- **Guest** — chats persist only in `localStorage` under the key `perplexity.guest.chats`. No data leaves the browser beyond the actual `/perplexity_ask` request.
+- **Signed in** — chats persist server-side in Upstash Vector via the backend, scoped to your Supabase user. Available across devices once you sign in.
+
+## Supabase project setup (one-time)
+
+1. Create a free project at [supabase.com](https://supabase.com).
+2. **Authentication → Providers → Email**: enable. For an MVP, optionally disable "Confirm email" so signups can log in immediately.
+3. Project Settings → API: copy the **URL** and **anon public** key into `frontend/.env`. Copy the **service_role** key into `backend/.env`.
+
+## Stack
+
+- React 19 + Vite 8 + TypeScript
+- `@supabase/supabase-js` (auth + JWT)
+- `framer-motion`, `lucide-react`, `markdown-to-jsx`

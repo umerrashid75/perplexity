@@ -1,6 +1,6 @@
 # Perplexity Clone — Backend
 
-Express server that performs web search (Tavily) and streams an LLM-generated answer (Groq) back as Server-Sent Events.
+Express server that performs web search (Tavily), streams an LLM-generated answer (Groq) back as Server-Sent Events, and persists per-user chat sessions to Upstash Vector.
 
 ## Setup
 
@@ -8,61 +8,81 @@ Express server that performs web search (Tavily) and streams an LLM-generated an
 bun install
 ```
 
-Create `.env` with:
+Create `backend/.env` with:
 
 ```
 TAVILY_API_KEY=tvly-...
 GROQ_GATEWAY=gsk_...
-PORT=3000           # optional
+
+# Optional — enable signed-in chat persistence
+SUPABASE_URL=https://<project>.supabase.co
+SUPABASE_SERVICE_ROLE_KEY=eyJhbGciOi...           # service role, server-side only
+UPSTASH_VECTOR_REST_URL=https://<vector>.upstash.io
+UPSTASH_VECTOR_REST_TOKEN=...
+
+PORT=3000
 ```
+
+If `SUPABASE_*` is missing, auth is disabled and `/chats` routes return 401. If `UPSTASH_VECTOR_*` is missing, persistence is skipped (ask still works).
 
 ## Run
 
 ```bash
-bun run dev      # auto-reload
-bun run start    # one-shot
+bun run dev        # auto-reload
+bun run start      # one-shot
 bun run typecheck
 ```
 
 ## Endpoints
 
 ### `GET /health`
-Returns `{ "status": "ok", "model": "<model id>" }`.
+`{ "status": "ok", "model": "...", "vectorDb": true, "auth": true }`
+
+### Chat sessions (require `Authorization: Bearer <supabase-jwt>`)
+
+| Method | Path           | Description                          |
+|--------|----------------|--------------------------------------|
+| GET    | `/chats`       | List the signed-in user's chats      |
+| GET    | `/chats/:id`   | Fetch a single chat with full thread |
+| DELETE | `/chats/:id`   | Delete a chat                        |
 
 ### `POST /perplexity_ask`
 
-Request body:
+Auth optional. Body:
 ```json
-{ "query": "your question here" }
+{
+  "chatId": "uuid-from-client",
+  "query": "your question",
+  "history": [{ "role": "user", "content": "earlier message" }]
+}
 ```
 
-Response: `text/event-stream` with named events.
+Streams `text/event-stream`:
 
-| Event     | Payload                                   | When                                 |
-|-----------|-------------------------------------------|--------------------------------------|
-| `sources` | `[{ title, url, content, score }, ...]`   | Once, right after Tavily returns     |
-| `chunk`   | `"<text>"` (a partial of the LLM output)  | Repeatedly while the LLM streams     |
-| `done`    | `{ "ok": true }`                          | Once, at the end of a successful run |
-| `error`   | `{ "message": "..." }`                    | Only on failure                      |
+| Event       | Payload                                 |
+|-------------|-----------------------------------------|
+| `sources`   | `[{ title, url, content, score }, ...]` |
+| `chunk`     | `"<partial text>"`                      |
+| `followups` | `["question", ...]`                     |
+| `done`      | `{ "ok": true, "chatId": "..." }`       |
+| `error`     | `{ "message": "..." }`                  |
 
-The concatenation of all `chunk` payloads forms the full LLM response, which is wrapped in `<ANSWER>...</ANSWER><FOLLOW_UPS><question>...</question>...</FOLLOW_UPS>` tags (see `prompt.ts`). The frontend parses those tags out of the assembled string.
+If the request includes a valid Supabase JWT, the backend upserts the **whole chat as a single vector** in Upstash (one vector per chatId, embedded by the chat's first message, full thread in metadata, namespaced by user). Guests are not persisted server-side.
 
-### Test with curl
+## Storage model
 
-```bash
-curl -N -X POST http://localhost:3000/perplexity_ask \
-  -H "Content-Type: application/json" \
-  -d '{"query":"who won the latest super bowl"}'
-```
+Upstash Vector namespace per user: `user_<userIdNoDashes>`. One vector per chat:
+- `id` = `chatId` (client-generated UUID)
+- embedded data = chat title (= first user message, truncated to 200 chars)
+- metadata = `{ title, messages, createdAt, updatedAt }`
+
+This means **history is grouped by chat session**, not per-message.
 
 ## Stack
 
 - Bun + Express 5
-- `ai` (Vercel AI SDK v6) + `@ai-sdk/groq` for streaming generation
-- `@tavily/core` for web search
-- `zod` for env + request validation
-- `cors` for cross-origin frontend access
-
-## Model
-
-Currently `llama-3.3-70b-versatile` via Groq (free tier). Change `GROQ_MODEL` in `index.ts` to swap.
+- `groq-sdk` (streaming completions)
+- `@tavily/core` (web search)
+- `@supabase/supabase-js` (JWT verification)
+- `@upstash/vector` (chat persistence)
+- `zod` (env + request validation)

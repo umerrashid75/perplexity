@@ -1,10 +1,21 @@
 {
-	"dependencies": {
-		"@types/node": "^25.6.0",
-		"ai": "^6.0.168",
-		"dotenv": "^17.4.2",
-		"tsx": "^4.21.0",
-		"typescript": "^6.0.3",
-		"zod": "^4.3.6"
-	}
+  "name": "perplexity-clone",
+  "private": true,
+  "scripts": {
+    "dev": "concurrently \"pnpm --filter backend dev\" \"pnpm --filter frontend dev\"",
+    "build": "pnpm --filter backend build && pnpm --filter frontend build",
+    "start": "pnpm --filter backend start",
+    "install-all": "pnpm install"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.0"
+  },
+  "dependencies": {
+    "@types/node": "^25.6.0",
+    "ai": "^6.0.168",
+    "dotenv": "^17.4.2",
+    "tsx": "^4.21.0",
+    "typescript": "^6.0.3",
+    "zod": "^4.3.6"
+  }
 }
